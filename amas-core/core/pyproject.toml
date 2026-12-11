@@ -4,8 +4,8 @@ build-backend = "setuptools.backends._legacy:_Backend"
 
 [project]
 name = "agent-memory"
-version = "1.0.0"
-description = "Agent 递归记忆管理系统 — AI Agent 三层递归记忆管理引擎"
+version = "2.0.0"
+description = "Agent 记忆：一份节点，一条检索"
 readme = "README.md"
 authors = [
     {name = "曹修达"}

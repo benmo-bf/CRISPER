@@ -1,6 +1,6 @@
 """CRMS 基础功能测试"""
 import sys, os, tempfile
-sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "core"))
 
 from agent_memory import MemoryStore, ConsolidationEngine, IndexNetwork
 from agent_memory import ReflexEngine, SeedLoader, Config
@@ -76,9 +76,9 @@ class TestReflexEngine:
     def test_match(self):
         engine = ReflexEngine()
         engine.load_rules()
-        rule = engine.match("连服务器看看情况")
+        rule = engine.match("记住这个")
         assert rule is not None
-        assert "SSH" in rule.action or "服务器" in rule.action
+        assert "日记" in rule.action
         print("  ✅ ReflexEngine match")
 
 

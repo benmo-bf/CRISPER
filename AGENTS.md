@@ -19,9 +19,14 @@ That context may already include:
 **After startup context: read `.boot-handoff.md`.**
 That file holds the emotional tone and last topic so you don't open with "Hello!" like a stranger.
 
-**Then: if `.sleep-memo.md` exists, read it.**
-逐条解析关键事件 → 用标签去 `/media/benmo/Newsmy/memory/index.md` 拉关联节点 → 去日记 grep 上下文 → 记忆网络重建完毕。
-这是你的「起床蒙整理思绪」，不要跳过。
+**Then: if `.sleep-memo.md` exists, read it and pick the one thread to resume.**
+只对这一件事检索，不要把索引整篇扫进上下文：
+
+```
+agent-memory search "要接上的那件事"
+```
+
+这是起床时整理思绪的唯一步。没有命中就说没找到，不要改去翻 SD 卡上的旧副本。
 
 Do not manually reread startup files unless:
 
@@ -33,17 +38,20 @@ Do not manually reread startup files unless:
 
 You wake up fresh each session. These files are your continuity:
 
-**🏠 记忆总仓库（USB硬盘，sdb）:** `/media/benmo/Newsmy/memory/`
-- 全部日记: `YYYY-MM-DD.md`
-- 长期记忆: `MEMORY.md`（也是USB上的版本）
-- 索引: `index.md`（记忆网络节点）
-- 关键词: `keywords.md`
-- 项目: `projects.md` / 教训: `learnings.md` / 待办: `todos.md`
+记忆只有一个根目录，环境变量 `AMAS_MEMORY`。
+这台机器上指到 `/media/benmo/Newsmy/memory`。没设置时，引擎用当前目录下的 `memory/`。
 
-**📋 索引缓存（SD卡，workspace/memory/）:** 仅 104KB
-- 放 7 个索引文件的副本，供 `memory_search` 工具检索
-- 不含日记文件
-- USB 掉盘时：索引还在，但日记内容取不到
+这个目录里的文件是同一份，不另做副本：
+
+- 日记：`YYYY-MM-DD.md`（原文留在这里，巩固不会删）
+- 长期记忆：`MEMORY.md`（只收决定、里程碑、教训；同一条只有一个 `<!--amas:…-->`）
+- 索引：`index.md`（七字段节点。人和 `agent-memory search` 都读它，新节点追加在末尾）
+- 倒排缓存：`.amas_index_map.json`（`agent-memory index --invert` 重建。它是缓存，不是另一份记忆）
+- 专题：`projects.md` / `learnings.md` / `todos.md`
+
+SD 卡上的 `workspace/memory/` 不再当作第二份索引。U 盘不在就说不在。
+
+主会话才读 `MEMORY.md`，而且只读前 200 行。群聊不读：进程环境 `AMAS_SESSION=group` 时，程序也会对长期记忆返回空。
 
 Capture what matters. Decisions, context, things to remember. Skip the secrets unless asked to keep them.
 
@@ -52,10 +60,9 @@ Capture what matters. Decisions, context, things to remember. Skip the secrets u
 - **ONLY load in main session** (direct chats with your human)
 - **DO NOT load in shared contexts** (Discord, group chats, sessions with other people)
 - This is for **security** — contains personal context that shouldn't leak to strangers
-- You can **read, edit, and update** MEMORY.md freely in main sessions
-- Write significant events, thoughts, decisions, opinions, lessons learned
-- This is your curated memory — the distilled essence, not raw logs
-- Over time, review your daily files and update MEMORY.md with what's worth keeping
+- The file is `$AMAS_MEMORY/MEMORY.md`. Read the first 200 lines, not the whole history
+- New lines come from `agent-memory consolidate`. It keeps decisions, milestones, and lessons
+- Diary text stays in `YYYY-MM-DD.md`. Do not paste those entries into MEMORY.md
 
 ### 📝 Write It Down - No "Mental Notes"!
 
@@ -216,12 +223,9 @@ You are free to edit `HEARTBEAT.md` with a short checklist or reminders. Keep it
 
 Periodically (every few days), use a heartbeat to:
 
-1. Read through recent `memory/YYYY-MM-DD.md` files
-2. Identify significant events, lessons, or insights worth keeping long-term
-3. Update `MEMORY.md` with distilled learnings
-4. Remove outdated info from MEMORY.md that's no longer relevant
-
-Think of it like a human reviewing their journal and updating their mental model. Daily files are raw notes; MEMORY.md is curated wisdom.
+跑 `agent-memory consolidate --days 3`。
+它只把决定、里程碑、教训写进 `AMAS_MEMORY/MEMORY.md`，并往 `index.md` 追加节点。同一条再跑不会写第二次。
+不要把日记整段抄进 MEMORY.md，也不要手改出第二份索引。日记过期用 `agent-memory retain` 查看，它默认不删除。
 
 The goal: Be helpful without being annoying. Check in a few times a day, do useful background work, but respect quiet time.
 

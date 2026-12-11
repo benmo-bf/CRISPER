@@ -30,15 +30,11 @@ Running on: OpenClaw
 
 ## AMaS Core (memory layer)
 
-amas-core/ — Agent Memory Architecture 记忆层的 v1 源码（从 AMaS_mod_v1.0.zip 恢复），
-2026-10-25 修复版：
+amas-core/ 是记忆层 v2。日记、长期记忆、七字段节点在同一个目录 `AMAS_MEMORY` 里。
+`agent-memory search` 读这份 `index.md`，新节点追加进去，不再另写一份 `.rebuilt`。
+巩固只收决定、里程碑、教训，同一条不写第二次。
 
-- index.py::_save 在检测到富格式 index.md 时拒绝覆盖（改写 .rebuilt），避免把七字段节点网络抹成单行标签表
-- 标签过滤：纯数字 / 文件名 / 纯标点 / 停用词一律丢弃
-- 无 #tag 语料自动退化为「加粗 / 引号 / 短标题」提取
-- bin/amas_index.py：只读倒排索引（词 → 文件），替代全目录 grep
-
-细节与实测数据见 amas-core/README.md。
+细节见 amas-core/README.md。
 
 ## Repository layout
 

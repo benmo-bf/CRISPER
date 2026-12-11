@@ -1,80 +1,91 @@
 # amas-core
 
-AMaS（Agent Memory Architecture）记忆层 —— 源码整理 + 修复版。
+AMaS（Agent Memory Architecture）记忆层，v2。
 
-## 这是什么
+著作权人：曹修达。v1 源码来自 2026-06-06 的 `AMaS_mod_v1.0.zip`。
+2026-10-25 加过三处保护。2026-12-11 把读和写收成一条。
 
-AMaS Core 是「标签 → 文件 → 事件」三层记忆索引引擎，最初部署在 lab-linux
-（AlmaLinux 10.2 / RTX 4060），配套实验性 agent 实例 KaltsitEspetanta。
-本仓库是从 `AMaS_mod_v1.0.zip`（著作权人：曹修达，2026-06-06 打包）恢复的
-v1 源码，加上 2026-10-25 的三处修复，以及一个只读的倒排索引工具。
+## 一条读面
+
+记忆只有一个根目录。
+
+- 命令行不传 workspace 时，根目录是环境变量 `AMAS_MEMORY`（旧名 `AMAS_MEMORY_DIR` 仍可用）。
+- 没设置环境变量时，用当前目录下的 `memory/`。
+- 日记、`MEMORY.md`、`index.md` 都在这个目录里。v1 把长期记忆放在工作区根上；那个文件只在新的 `MEMORY.md` 还空着时读一次，之后只写新位置。
+
+`index.md` 里的节点就是检索对象。下面三种写法都能读：
+
+- 旧的七字段块：`**节点：…**` 加 `·关键词→` / `·情境→` / `·引申→`
+- v2 追加的块：`### 节点 <id> · <日期>`
+- v1 的四字段单行
+
+新节点追加到同一份 `index.md` 末尾。不再写 `index.md.rebuilt`。
+文件里已经有七字段节点时，`rebuild` 直接返回，`force` 也不覆盖。
+
+检索只有一条命令：
+
+```bash
+PYTHONPATH=core python3 -m agent_memory search 污染
+```
+
+它依次查节点、倒排缓存、记忆根目录里的其余 markdown。
+倒排缓存不存在就跳过。日记不要求文件名落在最近几十天里。
+
+倒排缓存用下面的命令重建。它只写 `.amas_index_map.json`，不改任何 markdown。
+
+```bash
+python3 bin/amas_index.py build
+python3 bin/amas_index.py query 污染
+```
+
+`agent-memory index --invert` 是同一件事。
+
+## 巩固
+
+```bash
+PYTHONPATH=core python3 -m agent_memory consolidate --days 3
+```
+
+只把决定、里程碑、教训写进 `MEMORY.md`。普通段落留在日记里。
+每一行带 `<!--amas:ID-->`。再跑一次，同一条不会写第二遍。
+纯数字标签（`#62` 这种）不会进索引。
+
+日记默认不删。`agent-memory retain` 只列出早于 90 天的日记，加上 `--delete` 才删除。
+
+群聊里不要加载长期记忆。进程环境 `AMAS_SESSION=group` 时，`read_longterm()` 返回空。
+
+## 目录
 
 ```
 core/agent_memory/
-├── index.py         IndexNetwork：标签→文件→事件 索引 + 检索
-├── store.py         存储引擎（journal / longterm）
-├── consolidator.py  巩固（短期日记 → 长期记忆）
-├── reflex.py        快系统触发器
-├── seed.py          种子记忆
-├── config.py        路径与参数
-├── main.py          入口
-└── utils.py         读写 / 标签解析 / 文本清洗
-tests/test_basic.py  原有测试（全部通过）
-tests/test_index_guard.py  本次修复的回归测试
-bin/amas_index.py    只读倒排索引构建器（见下）
+├── index.py         读三种节点，新节点只追加
+├── recall.py        search 的唯一入口
+├── store.py         日记和 MEMORY.md
+├── consolidator.py  可重复的巩固
+├── reflex.py        本地规则。匹配不写盘。默认规则不含机器上的私事
+├── seed.py          空模板写进记忆根目录，不覆盖已有 index.md，不碰 IDENTITY.md
+├── config.py        记忆根目录
+└── main.py          命令行
+bin/amas_index.py    只读倒排缓存
+tests/               富节点可读、巩固不重复、旧日记能被搜到
 ```
 
-## 为什么需要修复
-
-v1 的 `IndexNetwork` 在实际语料上有两个硬伤，直接 `rebuild_from_memory()` 会**毁库**：
-
-1. **覆盖破坏**：`_save()` 无条件重写 `memory/index.md`，格式固定为四字段单行
-   （`- **#tag** — [file](path) — context (date)`）。而现网 index.md 是富格式
-   （时间 / 关键词 / 阶段 / 情境 / 情绪 / 文件 / 引申 七字段节点，167 节点 / 422KB）。
-   跑一次就把整张网抹成薄薄一层。
-2. **标签噪声**：`parse_tags` 用 `#([\w\u4e00-\u9fff]+)` 抓所有 `#` 后续，
-   把「规则 0-16」「卦 62」的序号当标签；实测 49 个标签里大半是纯数字。
-   同时实际语料几乎不用 `#tag` 语法，导致 rebuild 出 0 节点。
-
-## 三处修复（2026-10-25）
-
-| # | 位置 | 行为 |
-|---|---|---|
-| 1 | `index.py::_save` | 检测到富格式索引时**拒绝覆盖**，改写到 `index.md.rebuilt`；需要覆盖必须显式 `force=True`。非富格式则先写 `.bak-<时间戳>` 再覆盖。 |
-| 2 | `index.py::normalize_tag` | 过滤纯数字、过短（<2）、停用词、文件名、纯标点；剥掉引号/破折号。 |
-| 3 | `index.py::add_tags_from_text` + `_fallback_tags` | 无 `#tag` 语法时退化为「加粗 / 引号 / 短标题」提取，仍走同一套过滤；`rebuild_from_memory` 改批量写入（原来每个标签写一次盘），跳过隐藏文件与 >2MB 文件，日记用文件名日期做 node 日期。 |
-
-回归测试：`PYTHONPATH=core python3 tests/test_index_guard.py`
-
-## bin/amas_index.py —— 只读倒排索引
-
-`_save` 的格式决定了 index.md 适合人读，不适合机器快查。检索路径另用一份倒排表：
+## 测试
 
 ```bash
-python3 bin/amas_index.py build      # 词 → 文件 倒排表，写到 memory/.amas_index_map.json
-python3 bin/amas_index.py query 污染 OOM
-python3 bin/amas_index.py stats
-python3 bin/amas_index.py coverage   # 日记日期 vs index.md 收录差
+cd amas-core
+PYTHONPATH=core python3 tests/test_index_guard.py
+PYTHONPATH=core python3 tests/test_v2.py
+PYTHONPATH=core python3 tests/test_basic.py
 ```
 
-设计要点：
-- **只读**：永不改动任何 .md。
-- 两遍扫描：先算全局 document frequency，再对每个文件保留「高频词 top 60 ∪ 稀有词（df ≤ 5）」，
-  这样 `contam_chain.sh` 这类只出现在少数文件的专名不会因上限被截掉。
-- **tf·idf 排序**（v3）：抑制大文件偏置；df > 40% 文件的泛词（benmo / pi / memory）自动降权到 0.15。
-- **中文 2-gram 回退**（v3）：`OOM内存` 这种无分隔查询，整体查不到就拆 bigram 再排。
-- **包含回退**（v3）：`contam_chain` 命中 `contam_chain.sh`。
+## 快系统
 
-实测（277 个 md）：构建 0.6s，倒排表 4.9MB / 69k 词 / 105k 对，查询 0.1s 级。
-9 条样例查询全部命中预期文件（污染→10-23、OOM→10-20、contam_chain→10-24、小畜→10-23…）。
-
-## 已知局限
-
-- v1 的标签提取仍是短语级（`已补齐`、`明日要点` 这类会进图），它只解决「不崩」与「不为空」，
-  不等于高质量关键词索引；真正的检索走 `bin/amas_index.py`。
-- 语义检索未接入（需要 embedding provider）。
-- `consolidator.reflex` 依赖外部 LLM 配置，本仓库不含任何密钥。
+`reflex.json` 放在工作区的 `.agent-memory/`，不要提交。
+源码里的默认规则只有「记住这个」「不对」「紧急」三条。
+机器上的路径、口令和暗号写在本地文件里，不写进这个仓库。
 
 ## 许可
 
-私有仓库，仅著作权人本人使用。
+源码著作权归曹修达。仓库是公开的，方便自己换机器时能拿到。
+不要把日记、密钥、口令提交进来。

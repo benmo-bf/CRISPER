@@ -6,4 +6,5 @@ __pycache__/
 .amas_index_map.json
 memory/.amas_index_map.json
 *.bak-*
+*.rebuilt
 .agent-memory/

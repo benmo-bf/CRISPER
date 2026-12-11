@@ -1,36 +1,45 @@
 # -*- coding: utf-8 -*-
 """
 ARMS 记忆巩固引擎 — ConsolidationEngine
-著作权人：曹修达 v1.0
+著作权人：曹修达 v2.0
 
-模拟海马体→新皮层记忆巩固模型：
-  ① 读取当日日记 → ② 提取关键事件 → ③ 合并到长期记忆 → ④ 更新索引
+从日记里挑出决定、里程碑、教训，写进同一份 MEMORY.md 和 index.md。
+同一条事件有稳定 id，再跑一次不会追加第二遍。
+普通段落留在日记里，不进长期记忆。
 """
 
-import os
+import hashlib
 import re
 from dataclasses import dataclass, field
-from typing import List, Optional
+from typing import List
 
 from .config import Config
-from .utils import read_md, write_md, append_md, parse_tags, today_str, now_str
-from .index import IndexNetwork
+from .utils import read_md, today_str, now_str
+from .index import IndexNetwork, normalize_tag
 from .store import MemoryStore
 
 
 @dataclass
 class KeyEvent:
-    """从日记中提取的关键事件。"""
+    """从日记中提取的一段。category 决定它会不会进入长期记忆。"""
     date: str = ""
     summary: str = ""
     category: str = "general"  # decision | milestone | lesson | todo | general
     tags: List[str] = field(default_factory=list)
-    priority: int = 0          # 0-5, 5最高
-    source_file: str = ""      # 来源日记文件
+    priority: int = 0
+    source_file: str = ""
+
+    @property
+    def event_id(self):
+        raw = "%s|%s|%s" % (self.date, self.category, self.summary[:160])
+        return hashlib.sha1(raw.encode("utf-8")).hexdigest()[:12]
+
+
+PROMOTABLE = {"decision", "milestone", "lesson"}
 
 
 class ConsolidationEngine:
-    """记忆巩固引擎。模拟海马体→新皮层的夜间记忆巩固流程。"""
+    """把日记里值得留下的句子收进长期记忆。"""
 
     CATEGORY_KEYWORDS = {
         "decision": ["决定", "选了", "改用", "换成", "决定采用", "decide", "chose", "switch to"],
@@ -44,12 +53,7 @@ class ConsolidationEngine:
         self.store = MemoryStore(self.config)
         self.index = IndexNetwork(self.config)
 
-    # ═══════════════════════════════════
-    #  第1步：读取日记
-    # ═══════════════════════════════════
-
     def load_diaries(self, days=1):
-        """加载最近 N 天的日记。返回 {date_str: content}"""
         result = {}
         for date_str, path in self.store.list_diaries(days):
             content = read_md(path)
@@ -57,29 +61,17 @@ class ConsolidationEngine:
                 result[date_str] = content
         return result
 
-    # ═══════════════════════════════════
-    #  第2步：提取关键事件
-    # ═══════════════════════════════════
-
-    def extract_key_events(self, diary_text: str, date: str = "") -> List[KeyEvent]:
-        """从单篇日记文本中提取关键事件列表。
-        基于规则匹配，无需外部 NLP 服务。
-        """
+    def extract_key_events(self, diary_text, date=""):
+        """按标题把日记分成块。这一步只切分，不决定写不写进长期记忆。"""
         events = []
         if not diary_text.strip():
             return events
-
-        lines = diary_text.split("\n")
         current_section = "general"
         buffer = []
-
-        for line in lines:
+        for line in diary_text.split("\n"):
             stripped = line.strip()
-
-            # 识别章节标题
             heading = re.match(r"#{1,3}\s+(.+)", stripped)
             if heading:
-                # 处理上一个 buffer
                 if buffer:
                     ev = self._make_event("\n".join(buffer), date, current_section)
                     if ev:
@@ -87,21 +79,15 @@ class ConsolidationEngine:
                     buffer = []
                 current_section = self._categorize(heading.group(1))
                 continue
-
-            # 列表项或正文
             if stripped and not stripped.startswith(">"):
                 buffer.append(stripped)
-
-        # 最后一段
         if buffer:
             ev = self._make_event("\n".join(buffer), date, current_section)
             if ev:
                 events.append(ev)
-
         return events
 
     def _categorize(self, text):
-        """根据文本内容判断分类。"""
         text_lower = text.lower()
         for cat, keywords in self.CATEGORY_KEYWORDS.items():
             if any(kw in text_lower for kw in keywords):
@@ -109,103 +95,115 @@ class ConsolidationEngine:
         return "general"
 
     def _make_event(self, text, date, category):
-        """从文本块创建 KeyEvent。"""
         text = text.strip()
         if not text or len(text) < 10:
             return None
-        tags = parse_tags(text)
-        # 计算优先级：有多个标签或包含感叹号则更高
+        tags = []
+        for raw in re.findall(r"#([\w\u4e00-\u9fff]+)", text):
+            tag = normalize_tag(raw)
+            if tag and tag not in tags:
+                tags.append(tag)
         priority = 0
-        if "!" in text or "❗" in text or "⚠️" in text:
+        if "!" in text or "！" in text or "❗" in text or "⚠️" in text:
             priority += 2
         if len(tags) >= 2:
             priority += 1
-        if category == "milestone":
+        if category in ("milestone", "lesson", "decision"):
             priority += 1
-        if category == "lesson":
-            priority += 1
-
+        summary = re.sub(r"\s+", " ", text).strip()[:200]
         return KeyEvent(
             date=date or today_str(),
-            summary=text[:200],
+            summary=summary,
             category=category,
             tags=tags,
             priority=min(priority, 5),
         )
 
-    # ═══════════════════════════════════
-    #  第3步：合并到长期记忆
-    # ═══════════════════════════════════
+    def promote(self, events):
+        """决定、里程碑、教训留下。普通段落里带强调号、优先级到 2 的也留下。待办不进长期记忆。"""
+        kept = []
+        for ev in events:
+            if ev.category == "todo":
+                continue
+            if ev.category in PROMOTABLE or ev.priority >= 2:
+                kept.append(ev)
+        kept.sort(key=lambda e: -e.priority)
+        return kept
 
-    def merge_to_longterm(self, events: List[KeyEvent]) -> int:
-        """将提取的事件合并到长期记忆，返回新增条目数。"""
+    def merge_to_longterm(self, events):
+        """写入带 id 的一行。id 已在文件里则跳过。返回新写入的条数。"""
         if not events:
             return 0
-        # 按优先级排序
-        events.sort(key=lambda e: -e.priority)
-        # 写入长期记忆
+        content = self.store._longterm_base()
+        if not content.endswith("\n"):
+            content += "\n"
+        added = 0
         for ev in events:
-            tag_str = " ".join(f"#{t}" for t in ev.tags[:5])
-            line = f"- **{ev.date}** [{ev.category}] — {ev.summary} {tag_str}"
-            self.store.append_longterm(line)
-        return len(events)
+            marker = "<!--amas:%s-->" % ev.event_id
+            if marker in content:
+                continue
+            summary = re.sub(r"#\d+\b", "", ev.summary)
+            summary = re.sub(r"\s+", " ", summary).strip()
+            tag_str = " ".join("#%s" % t for t in ev.tags[:5])
+            line = "- **%s** [%s] %s %s %s" % (ev.date, ev.category, marker, summary, tag_str)
+            content += line.strip() + "\n"
+            added += 1
+        if added:
+            from .utils import write_md
+            write_md(self.store.config.longterm_path, content)
+        return added
 
-    # ═══════════════════════════════════
-    #  第4步：更新索引
-    # ═══════════════════════════════════
-
-    def update_index(self, events: List[KeyEvent]) -> int:
-        """根据提取的事件更新标签索引。返回新增标签数。"""
+    def update_index(self, events):
+        """给留下的事件追加节点。标签先过滤，纯数字不会进索引。"""
         count = 0
         for ev in events:
-            for tag in ev.tags:
-                self.index.add_tag(
+            tags = list(ev.tags)
+            if not tags:
+                tags = IndexNetwork._fallback_tags(ev.summary, limit=3)
+            for tag in tags:
+                node = self.index.add_tag(
                     tag=tag,
-                    filepath=f"memory/{ev.date}.md",
+                    filepath="memory/%s.md" % ev.date,
                     context=ev.summary[:80],
                     date=ev.date,
                 )
-                count += 1
+                if node is not None:
+                    count += 1
         return count
 
-    # ═══════════════════════════════════
-    #  全流程：一键巩固
-    # ═══════════════════════════════════
-
-    def nightly_consolidate(self, days=1) -> dict:
-        """执行完整的夜间记忆巩固流程。返回统计信息。"""
-        stats = {"diaries_read": 0, "events_extracted": 0, "merged": 0, "tags_added": 0}
-
+    def nightly_consolidate(self, days=1):
+        stats = {
+            "diaries_read": 0,
+            "events_extracted": 0,
+            "events_kept": 0,
+            "merged": 0,
+            "tags_added": 0,
+        }
         diaries = self.load_diaries(days)
         stats["diaries_read"] = len(diaries)
-
         all_events = []
         for date_str, content in diaries.items():
-            events = self.extract_key_events(content, date_str)
-            all_events.extend(events)
-
+            all_events.extend(self.extract_key_events(content, date_str))
+        kept = self.promote(all_events)
         stats["events_extracted"] = len(all_events)
-        stats["merged"] = self.merge_to_longterm(all_events)
-        stats["tags_added"] = self.update_index(all_events)
-
+        stats["events_kept"] = len(kept)
+        stats["merged"] = self.merge_to_longterm(kept)
+        stats["tags_added"] = self.update_index(kept)
         return stats
 
-    # ═══════════════════════════════════
-    #  报告生成
-    # ═══════════════════════════════════
-
-    def generate_report(self, stats: dict) -> str:
-        """生成巩固报告文本。"""
-        parts = [
-            f"# 记忆巩固报告",
-            f"",
-            f"**执行时间:** {now_str()}",
-            f"**扫描日记:** {stats['diaries_read']} 篇",
-            f"**提取事件:** {stats['events_extracted']} 条",
-            f"**合并到长期记忆:** {stats['merged']} 条",
-            f"**更新索引标签:** {stats['tags_added']} 个",
-            f"",
-            f"---",
-            f"*ARMS ConsolidationEngine v1.0*",
-        ]
-        return "\n".join(parts)
+    def generate_report(self, stats):
+        return "\n".join([
+            "# 记忆巩固报告",
+            "",
+            "**执行时间:** %s" % now_str(),
+            "**扫描日记:** %s 篇" % stats["diaries_read"],
+            "**切出段落:** %s 条" % stats["events_extracted"],
+            "**值得留下:** %s 条" % stats["events_kept"],
+            "**新写入长期记忆:** %s 条" % stats["merged"],
+            "**追加索引节点:** %s 个" % stats["tags_added"],
+            "",
+            "同一条再跑不会写第二次。日记没有删除。",
+            "",
+            "---",
+            "*ARMS ConsolidationEngine v2.0*",
+        ])
